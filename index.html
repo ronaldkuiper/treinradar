@@ -164,6 +164,8 @@ details.panel[open] summary::after{content:"−"}
           <div class="stats">
             <div class="stat"><div class="lbl">Snelheid GPS</div><div class="v mono" id="sGps">—</div></div>
             <div class="stat"><div class="lbl">Snelheid NS</div><div class="v mono" id="sApi">—</div></div>
+            <div class="stat"><div class="lbl">Baanvak max</div><div class="v mono" id="sLine">—</div></div>
+            <div class="stat"><div class="lbl">Versnelling</div><div class="v mono" id="sAcc">—</div></div>
             <div class="stat"><div class="lbl">Vertraging</div><div class="v" id="sDelay">—</div></div>
             <div class="stat"><div class="lbl">Koers</div><div class="v mono" id="sHead">—</div></div>
           </div>
@@ -186,7 +188,8 @@ details.panel[open] summary::after{content:"−"}
       <section class="panel">
         <div class="phead"><h2>Snelheidsverloop</h2><span class="lbl">laatste 15 min</span></div>
         <canvas id="graph" width="600" height="140"></canvas>
-        <div class="maptools"><label><span class="dot" style="background:var(--accent)"></span>GPS</label><label><span class="dot" style="background:var(--warn)"></span>NS-positie</label></div>
+        <div class="maptools"><label><span class="dot" style="background:var(--accent)"></span>GPS</label><label><span class="dot" style="background:var(--warn)"></span>NS-positie</label><label><span class="dot" style="background:var(--bad)"></span>Baanvaksnelheid</label></div>
+        <dl class="kv" id="ride"></dl>
       </section>
     </div>
 
@@ -194,6 +197,11 @@ details.panel[open] summary::after{content:"−"}
       <section class="panel">
         <div class="phead"><h2>Materieel</h2><span class="lbl mono" id="matType"></span></div>
         <div id="material"><div class="empty">Nog geen trein gekoppeld.</div></div>
+      </section>
+
+      <section class="panel">
+        <div class="phead"><h2>Baanvak</h2><span class="lbl" id="lineSrc">OpenStreetMap</span></div>
+        <div id="lineBox"><div class="empty">Nog geen positie.</div></div>
       </section>
 
       <section class="panel">
@@ -262,15 +270,26 @@ const COMPASS=['N','NO','O','ZO','Z','ZW','W','NW'];
 const compass=h=>h==null?'—':COMPASS[Math.round(h/45)%8]+' '+Math.round(h)+'°';
 function delayText(sec){if(sec==null)return {t:'—',c:''};const m=Math.round(sec/60);if(m<=0)return {t:'op tijd',c:'ontime'};return {t:'+'+m+' min',c:m>=5?'verylate':'late'};}
 const FAC={TOILET:'Toilet',WIFI:'Wifi',STILTE:'Stiltecoupé',FIETS:'Fietsplek',TOEGANKELIJK:'Rolstoeltoegankelijk',TOEGANKELIJKHEID:'Rolstoeltoegankelijk',STROOM:'Stopcontacten',STOPCONTACT:'Stopcontacten',BISTRO:'Bistro',KLAPSTOELEN:'Klapstoelen',VERWARMING:'Verwarming',AIRCO:'Airco'};
-// Ontwerpsnelheid per serie (km/h). Alleen series waarvan de waarde vaststaat.
-const VMAX=[[/^ICNG/,200,'ICNG (Alstom Coradia Stream)'],[/^VIRM/,160,'VIRM (dubbeldeks)'],[/^ICM/,140,'ICM (Koploper)'],[/^SLT/,160,'SLT (Sprinter Lighttrain)'],[/^SNG/,160,'SNG (Sprinter Nieuwe Generatie)'],[/^FLIRT/,160,'FLIRT (Stadler)'],[/^ICR/,160,'ICR-rijtuigen'],[/^GTW/,140,'GTW (Stadler)']];
-const vmaxOf=t=>{if(!t)return null;const u=String(t).toUpperCase().replace(/\s/g,'');for(const [re,v,n] of VMAX)if(re.test(u))return {v,n};return null;};
+// Seriegegevens. design = ontwerpsnelheid, service = toegelaten in dienst (null = onbekend of gelijk).
+// Bronnen: Wikipedia (NS VIRM, NS ICM, NS SNG), EU-besluit 2024/1212 (ICNG). Indicatief.
+const SPECS=[
+  [/^ICNG/,{key:'ICNG',full:'ICNG · Alstom Coradia Stream',builder:'Alstom',since:2023,deck:'enkeldeks',design:200,service:null,volt:'1,5 kV DC · 25 kV AC'}],
+  [/^VIRM/,{key:'VIRM',full:'VIRM · Verlengd InterRegio Materieel',builder:'Talbot / Bombardier',since:1994,deck:'dubbeldeks',design:160,service:140,volt:'1,5 kV DC'}],
+  [/^ICM/, {key:'ICM', full:'ICM · Koploper',builder:'Talbot',since:1977,deck:'enkeldeks',design:null,service:140,volt:'1,5 kV DC'}],
+  [/^SNG/, {key:'SNG', full:'SNG · Sprinter Nieuwe Generatie (CAF Civia)',builder:'CAF',since:2018,deck:'enkeldeks',design:160,service:null,volt:'1,5 kV DC'}],
+  [/^SLT/, {key:'SLT', full:'SLT · Sprinter Lighttrain',builder:'Bombardier / Siemens',since:2009,deck:'enkeldeks',design:160,service:null,volt:'1,5 kV DC'}],
+  [/^FLIRT/,{key:'FLIRT',full:'FLIRT · Stadler',builder:'Stadler',since:2016,deck:'enkeldeks',design:160,service:null,volt:'1,5 kV DC'}]];
+const specOf=t=>{if(!t)return null;const u=String(t).toUpperCase().replace(/\s/g,'');for(const [re,s] of SPECS)if(re.test(u))return s;return null;};
+const topOf=s=>s?.design||s?.service||null;
 const isStopper=t=>/^(SPR|ST\b|ST$|SNG|SLT)/i.test(t||'');
 
 /* ---------- toestand ---------- */
 const S={key:store.get('ns_key')||'',demo:false,pos:null,track:[],heading:null,gpsSpeed:null,gpsErr:null,
   vehicles:[],vehAt:0,scores:new Map(),ranked:[],locked:null,manual:false,confidence:null,
-  journey:null,trainInfo:null,disruptions:[],speedLog:[],apiErr:null,apiOk:false};
+  journey:null,trainInfo:null,disruptions:[],speedLog:[],apiErr:null,apiOk:false,
+  line:null,lineErr:null,ride:null};
+const newRide=()=>({dist:0,top:0,t0:null,maxAcc:0,maxDec:0});
+S.ride=newRide();
 
 async function api(path){
   const name=path.split('/')[1];let r;
@@ -297,15 +316,90 @@ function onPos(p){
   // reken zelf snelheid/koers uit t.o.v. een punt van ~8-30 s geleden
   const ref=[...S.track].reverse().find(q=>p.t-q.t>=8000&&p.t-q.t<=30000);
   if(ref){const d=dist(ref,p),dt=(p.t-ref.t)/1000;if(spd==null)spd=d/dt*3.6;if(hdg==null&&d>Math.max(40,p.acc))hdg=bearing(ref,p);}
+  updateRide(S.track[S.track.length-1],p,spd);
   S.track.push(p);if(S.track.length>40)S.track.shift();
   S.pos=p;if(spd!=null)S.gpsSpeed=spd;if(hdg!=null)S.heading=hdg;
-  logSpeed();render();
+  updateLine();logSpeed();render();
+}
+function updateRide(prev,p,spd){
+  const r=S.ride;if(r.t0==null)r.t0=p.t;
+  if(prev&&(p.acc||0)<60&&(prev.acc||0)<60){const d=dist(prev,p);if(d<3000)r.dist+=d;}
+  if(spd!=null&&spd<400)r.top=Math.max(r.top,spd);
 }
 function logSpeed(){
   const now=Date.now();const mv=myVeh();
-  S.speedLog.push({t:now,gps:S.gpsSpeed,api:mv?.speed??null});
+  S.speedLog.push({t:now,gps:S.gpsSpeed,api:mv?.speed??null,line:currentLineSpeed()});
   while(S.speedLog.length&&now-S.speedLog[0].t>15*60000)S.speedLog.shift();
+  const a=accel();if(a!=null&&Math.abs(a)<2.5){S.ride.maxAcc=Math.max(S.ride.maxAcc,a);S.ride.maxDec=Math.min(S.ride.maxDec,a);}
 }
+// Versnelling in m/s² over de laatste ~6-30 s GPS-snelheid
+function accel(){
+  const L=S.speedLog.filter(p=>p.gps!=null);const n=L[L.length-1];if(!n)return null;
+  const ref=[...L].reverse().find(p=>n.t-p.t>=6000);if(!ref||n.t-ref.t>30000)return null;
+  return (n.gps-ref.gps)/3.6/((n.t-ref.t)/1000);
+}
+
+/* ---------- baanvak uit OpenStreetMap (Overpass) ---------- */
+const OVERPASS=['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+let lineCache={center:null,ways:[]},lineBusy=false,lineFail=0,lineNext=0;
+async function fetchWays(c){
+  const q=`[out:json][timeout:20];way(around:4000,${c.lat.toFixed(5)},${c.lng.toFixed(5)})["railway"~"^(rail|light_rail)$"];out tags geom;`;
+  for(const u of OVERPASS){
+    try{const ctl=new AbortController();const to=setTimeout(()=>ctl.abort(),25000);
+      const r=await fetch(u,{method:'POST',body:'data='+encodeURIComponent(q),headers:{'Content-Type':'application/x-www-form-urlencoded'},signal:ctl.signal});
+      clearTimeout(to);if(!r.ok)continue;const j=await r.json();return (j.elements||[]).filter(e=>e.geometry);}catch(e){}
+  }
+  throw new Error('niet bereikbaar');
+}
+async function updateLine(){
+  if(S.demo||!S.pos)return;const c=S.pos;
+  if((!lineCache.center||dist(lineCache.center,c)>2500)&&!lineBusy&&Date.now()>=lineNext){
+    lineBusy=true;
+    try{lineCache={center:{lat:c.lat,lng:c.lng},ways:await fetchWays(c)};lineFail=0;S.lineErr=null;}
+    catch(e){lineFail++;lineNext=Date.now()+Math.min(300000,15000*2**lineFail);S.lineErr='OpenStreetMap-baanvakdata is even niet bereikbaar (Overpass druk). Nieuwe poging volgt vanzelf.';}
+    lineBusy=false;
+  }
+  S.line=nearestWay(c,lineCache.ways);
+}
+function segDist(p,a,b){
+  const kx=111320*Math.cos(rad(p.lat)),ky=110540;
+  const ax=(a.lon-p.lng)*kx,ay=(a.lat-p.lat)*ky,bx=(b.lon-p.lng)*kx,by=(b.lat-p.lat)*ky,dx=bx-ax,dy=by-ay,L=dx*dx+dy*dy;
+  const t=L?Math.max(0,Math.min(1,-(ax*dx+ay*dy)/L)):0;
+  return {d:Math.hypot(ax+t*dx,ay+t*dy),brg:(deg(Math.atan2(dx,dy))+360)%360};
+}
+// GPS kan sporen op een paar meter afstand niet uit elkaar houden. Daarom: alle sporen binnen de
+// GPS-marge die dezelfde kant op lopen zijn kandidaat; kies het spoor waarvan de toegestane snelheid
+// past bij wat we nu rijden (laagste die nog >= huidige snelheid is), anders de hoogste.
+function nearestWay(p,ways){
+  const per=[];
+  for(const w of ways){let b=null;const g=w.geometry;
+    for(let i=1;i<g.length;i++){const s=segDist(p,g[i-1],g[i]);if(!b||s.d<b.d)b={d:s.d,brg:s.brg,w};}
+    if(b){b.score=b.d+(w.tags?.service?25:0);per.push(b);}}
+  if(!per.length)return null;
+  per.sort((a,b)=>a.score-b.score);const best=per[0];
+  const margin=Math.max(25,(p.acc||20)+10);
+  const aligned=x=>S.heading==null||angDiff(x.brg%180,S.heading%180)<30||angDiff(x.brg%180,S.heading%180)>150;
+  const cands=per.filter(x=>x.d<=best.d+margin&&!x.w.tags?.service&&aligned(x));
+  const sp=x=>parseSpeed(x.w.tags?.maxspeed);
+  let pick=best;const withSp=cands.filter(x=>sp(x)!=null);
+  if(withSp.length>1){const v=S.gpsSpeed??0;const ok=withSp.filter(x=>sp(x)>=v-5).sort((a,b)=>sp(a)-sp(b));pick=ok[0]||withSp.sort((a,b)=>sp(b)-sp(a))[0];}
+  else if(withSp.length===1)pick=withSp[0];
+  const speeds=[...new Set(withSp.map(sp))].sort((a,b)=>a-b);
+  return {...pick,far:best.d>Math.max(60,(p.acc||30)*1.5),parallel:speeds.length>1?speeds:null};
+}
+function parseSpeed(v){if(!v)return null;const m=String(v).match(/\d+/);if(!m)return null;return /mph/.test(v)?Math.round(m[0]*1.609):+m[0];}
+function lineSpeedOf(L){
+  if(!L||L.far)return null;const t=L.w.tags||{};const f=parseSpeed(t['maxspeed:forward']),b=parseSpeed(t['maxspeed:backward']);
+  if((f||b)&&S.heading!=null)return (angDiff(S.heading,L.brg)<90?f:b)??parseSpeed(t.maxspeed);
+  return parseSpeed(t.maxspeed)??f??b;
+}
+const currentLineSpeed=()=>lineSpeedOf(S.line);
+function voltText(t){if(!t.voltage)return t.electrified==='no'?'niet geëlektrificeerd':null;const v=+t.voltage,f=+(t.frequency||0);
+  return (v>=1000?(v/1000).toString().replace('.',',')+' kV':v+' V')+(f?` ${f} Hz AC`:' DC')+(t.electrified==='contact_line'?' · bovenleiding':t.electrified==='rail'?' · derde rail':'');}
+function safetyText(t){const out=[];for(const [k,v] of Object.entries(t)){if(v==='no')continue;
+  const m=k.match(/^railway:(atb(?:-[a-z]+)?|etcs|ertms|pzb|lzb)$/);if(m)out.push(m[1].toUpperCase()+(v!=='yes'?` ${m[1]==='etcs'?'L':''}${v}`:''));}
+  if(out.some(x=>x.startsWith('ATB-')))out.splice(out.indexOf('ATB'),out.includes('ATB')?1:0);
+  return out.join(', ')||null;}
 
 /* ---------- treinposities ---------- */
 function normVeh(t){return {nr:String(t.treinNummer??t.ritId??''),rit:String(t.ritId??t.treinNummer??''),lat:+t.lat,lng:+t.lng,
@@ -437,8 +531,9 @@ function hints(js,rels){
     else if(slower&&ahead.d<5000)t+=' Hij rijdt langzamer of staat stil, dus de seinen achter hem kunnen beperkend zijn.';
     out.push({lvl:(stopper||slower)&&ahead.d<8000?'warn':'info',t});
   }
+  let nearStop=false;
   if(js?.next&&S.pos&&isFinite(js.next.lat)){
-    const dn=dist(S.pos,js.next);
+    const dn=dist(S.pos,js.next);nearStop=dn<3000;
     if(dn<3000)out.push({lvl:'ok',t:`Je nadert ${js.next.name} (${fmtKm(dn)}). Remmen voor de stop is normaal.`});
   }
   if(js){
@@ -450,40 +545,58 @@ function hints(js,rels){
       out.push({lvl:d.type==='CALAMITY'?'bad':'warn',t:`${d.type==='MAINTENANCE'?'Werkzaamheden':'Verstoring'} op je route: ${d.title||'onbekend'}${cause?` (${cause})`:''}.`});
     }
   }
-  const vm=vmaxOf(js?.stock?.trainType||S.trainInfo?.parts?.[0]?.type)?.v;
-  if(!out.length&&mine!=null&&mine>20&&vm&&mine<vm*0.6)
+  const spec=specOf(js?.stock?.trainType||S.trainInfo?.parts?.[0]?.type);const top=topOf(spec);
+  const ls=currentLineSpeed();const blocked=(ahead&&ahead.d<8000)||nearStop;
+  if(ls!=null&&mine!=null&&mine>20){
+    if(Math.abs(mine-ls)<=8)out.push({lvl:'ok',t:`Je rijdt op baanvaksnelheid: hier mag maximaal ${ls} km/h${top&&top>ls?`, terwijl de ${spec.key} tot ${top} km/h kan`:''}. Sneller gaat niet, dus de trein haalt eruit wat erin zit.`});
+    else if(mine>ls+12)out.push({lvl:'info',t:`GPS zegt ${kmh(mine)} km/h, terwijl OpenStreetMap hier ${ls} km/h opgeeft. Waarschijnlijk hoort die waarde bij een parallel spoor of is de kaartdata verouderd.`});
+    else if(mine<ls*0.75&&!blocked)out.push({lvl:'warn',t:`Je rijdt duidelijk onder de ${ls} km/h die hier is toegestaan, zonder trein vlak voor je of stop in de buurt. Mogelijke oorzaken: een beperkend seinbeeld, een tijdelijke snelheidsbeperking door werk aan het spoor, of de machinist rijdt op de dienstregeling omdat de trein voor loopt.`});
+  }else if(!out.length&&mine!=null&&mine>20&&top&&mine<top*0.6)
     out.push({lvl:'info',t:`Geen trein vlak voor je en geen stop in de buurt. Mogelijk geldt hier een lagere baanvaksnelheid (bogen, wissels, overwegen of een tijdelijke beperking). Kijk op de kaart met de laag Baanvaksnelheid.`});
   if(js?.delay!=null&&js.delay>=180)out.push({lvl:'info',t:`De rit heeft ${Math.round(js.delay/60)} min vertraging. Met vertraging komt een trein vaker achter andere treinen in de dienstregeling terecht.`});
   return out;
 }
 
-/* ---------- snelheidsmeter ---------- */
-const DMAX=220;
-const angOf=v=>-135+270*Math.min(Math.max(v,0),DMAX)/DMAX;
+/* ---------- snelheidsmeter (schaal = topsnelheid van het materieel) ---------- */
+let dialMax=0;
+const angOf=v=>-135+270*Math.min(Math.max(v,0),dialMax)/dialMax;
 const polar=(r,a)=>[100+r*Math.sin(rad(a)),100-r*Math.cos(rad(a))];
-function arcPath(r,a0,a1){const [x0,y0]=polar(r,a0),[x1,y1]=polar(r,a1);return `M${x0.toFixed(1)} ${y0.toFixed(1)} A${r} ${r} 0 ${a1-a0>180?1:0} 1 ${x1.toFixed(1)} ${y1.toFixed(1)}`;}
-function buildDial(){
-  const svg=$('dial');const NS='http://www.w3.org/2000/svg';
-  const mk=(t,a)=>{const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);svg.append(e);return e;};
-  mk('circle',{cx:100,cy:100,r:96,fill:'var(--panel2)',stroke:'var(--line)'});
+function arcPath(r,a0,a1){if(a1-a0<0.5)return 'M0 0';const [x0,y0]=polar(r,a0),[x1,y1]=polar(r,a1);return `M${x0.toFixed(1)} ${y0.toFixed(1)} A${r} ${r} 0 ${a1-a0>180?1:0} 1 ${x1.toFixed(1)} ${y1.toFixed(1)}`;}
+function buildDial(max){
+  dialMax=max;const svg=$('dial');svg.textContent='';const NS='http://www.w3.org/2000/svg';
+  const mk=(t,a,p)=>{const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);(p||svg).append(e);return e;};
+  mk('circle',{cx:100,cy:100,r:97,fill:'var(--panel2)',stroke:'var(--line)'});
   mk('path',{d:arcPath(84,-135,135),fill:'none',stroke:'var(--line)','stroke-width':6});
-  S.vArc=mk('path',{d:arcPath(84,-135,-135.1),fill:'none',stroke:'var(--dim)','stroke-width':6});
-  for(let v=0;v<=DMAX;v+=10){const a=angOf(v),major=v%40===0;const [x0,y0]=polar(major?70:75,a),[x1,y1]=polar(81,a);
-    mk('line',{x1:x0,y1:y0,x2:x1,y2:y1,class:'tick'+(major?' major':''),'stroke-width':major?2:1});
-    if(major){const [tx,ty]=polar(58,a);const t=mk('text',{x:tx,y:ty+4,'text-anchor':'middle'});t.textContent=v;}}
-  S.apiMark=mk('path',{d:'M100 10 l-6 -8 h12 z',fill:'var(--warn)',transform:'rotate(-135 100 100)',class:'needle',opacity:0});
+  S.zoneArc=mk('path',{d:'M0 0',fill:'none',stroke:'var(--bad)','stroke-width':3,opacity:.75});
+  S.fillArc=mk('path',{d:'M0 0',fill:'none',stroke:'var(--accent)','stroke-width':6});
+  const major=max>160?40:20;
+  for(let v=0;v<=max;v+=10){const a=angOf(v),mj=v%major===0;const [x0,y0]=polar(mj?70:75,a),[x1,y1]=polar(81,a);
+    mk('line',{x1:x0,y1:y0,x2:x1,y2:y1,class:'tick'+(mj?' major':''),'stroke-width':mj?2:1});
+    if(mj){const [tx,ty]=polar(59,a);const t=mk('text',{x:tx,y:ty+4,'text-anchor':'middle'});t.textContent=v;}}
+  S.svcTick=mk('path',{d:'M100 12 v12',stroke:'var(--muted)','stroke-width':2,'stroke-dasharray':'2 2',opacity:0});
+  S.lineMark=mk('path',{d:'M100 17 l-5 -9 h10 z',fill:'var(--bad)',opacity:0});
+  S.apiMark=mk('path',{d:'M100 26 l-4 -7 h8 z',fill:'var(--warn)',class:'needle',opacity:0});
   S.needle=mk('g',{class:'needle',transform:'rotate(-135 100 100)'});
-  const n=document.createElementNS(NS,'path');n.setAttribute('d','M97 104 L100 22 L103 104 Z');n.setAttribute('fill','var(--accent)');S.needle.append(n);
+  mk('path',{d:'M97 104 L100 24 L103 104 Z',fill:'var(--accent)'},S.needle);
   mk('circle',{cx:100,cy:100,r:30,fill:'var(--bg)',stroke:'var(--line)'});
-  S.dialTxt=mk('text',{x:100,y:108,'text-anchor':'middle',style:'font:600 26px var(--display);fill:var(--fg)'});S.dialTxt.textContent='—';
-  const u=mk('text',{x:100,y:150,'text-anchor':'middle'});u.textContent='km/h';
+  S.dialTxt=mk('text',{x:100,y:107,'text-anchor':'middle',style:'font:600 26px var(--display);fill:var(--fg)'});S.dialTxt.textContent='—';
+  mk('text',{x:100,y:121,'text-anchor':'middle',style:'font:500 9px var(--mono);fill:var(--muted)'}).textContent='km/h';
+  S.pctTxt=mk('text',{x:100,y:168,'text-anchor':'middle',style:'font:600 13px var(--display);fill:var(--accent);letter-spacing:.04em'});
+  S.capTxt=mk('text',{x:100,y:183,'text-anchor':'middle',style:'font:500 9px var(--mono);fill:var(--muted)'});
 }
-function updateDial(gps,apiV,vmax){
-  const v=gps??apiV;
-  S.needle.setAttribute('transform',`rotate(${angOf(v??0).toFixed(1)} 100 100)`);
+function updateDial(gps,apiV,spec,ls){
+  const top=topOf(spec)||160;if(top!==dialMax)buildDial(top);
+  const v=gps??apiV;const rot=x=>`rotate(${angOf(x).toFixed(1)} 100 100)`;
+  S.needle.setAttribute('transform',rot(v??0));
   S.dialTxt.textContent=v==null?'—':Math.round(v);
-  if(apiV!=null&&gps!=null){S.apiMark.setAttribute('opacity',1);S.apiMark.setAttribute('transform',`rotate(${angOf(apiV).toFixed(1)} 100 100)`);}else S.apiMark.setAttribute('opacity',0);
-  S.vArc.setAttribute('d',vmax?arcPath(84,-135,angOf(vmax)):arcPath(84,-135,-135.1));
+  const over=ls!=null&&v!=null&&v>ls+5;
+  S.fillArc.setAttribute('d',v?arcPath(84,-135,angOf(v)):'M0 0');S.fillArc.setAttribute('stroke',over?'var(--warn)':'var(--accent)');
+  if(ls!=null&&ls<top){S.zoneArc.setAttribute('d',arcPath(92,angOf(ls),135));S.lineMark.setAttribute('opacity',1);S.lineMark.setAttribute('transform',rot(ls));}
+  else{S.zoneArc.setAttribute('d','M0 0');S.lineMark.setAttribute('opacity',ls!=null?1:0);if(ls!=null)S.lineMark.setAttribute('transform',rot(ls));}
+  if(spec?.service&&spec.service<top){S.svcTick.setAttribute('opacity',1);S.svcTick.setAttribute('transform',rot(spec.service));}else S.svcTick.setAttribute('opacity',0);
+  if(apiV!=null&&gps!=null){S.apiMark.setAttribute('opacity',1);S.apiMark.setAttribute('transform',rot(apiV));}else S.apiMark.setAttribute('opacity',0);
+  S.pctTxt.textContent=v==null?'':`${Math.round(v/top*100)}% van ${top}`;
+  S.capTxt.textContent=spec?`${spec.key} ${spec.design?'ontwerp':'dienst'}`:'schaal 160 (materieel onbekend)';
 }
 
 /* ---------- render ---------- */
@@ -503,12 +616,15 @@ function render(){
   if(js)r.append(el('b',{text:js.origin.name}),' → ',el('b',{text:js.dest.name}),prod?.operatorName?` · ${prod.operatorName}`:'');
   else r.textContent=S.locked?'Ritinformatie laden…':(S.pos||S.demo?'Treinen in de buurt worden vergeleken met jouw beweging.':'Wacht op locatie. Geen GPS? Vul je ritnummer in bij Instellingen.');
   // snelheid
-  const stockType=js?.stock?.trainType||S.trainInfo?.parts?.[0]?.type;const vm=vmaxOf(stockType);
-  $('sGps').innerHTML='';$('sGps').append(kmh(S.gpsSpeed),el('small',{text:' km/h'}));
-  $('sApi').innerHTML='';$('sApi').append(kmh(mv?.speed),el('small',{text:' km/h'}));
+  const spec=specOf(js?.stock?.trainType||S.trainInfo?.parts?.[0]?.type);const ls=currentLineSpeed();
+  const unit=(id,val,u)=>{$(id).textContent='';$(id).append(val,el('small',{text:u}));};
+  unit('sGps',kmh(S.gpsSpeed),' km/h');unit('sApi',kmh(mv?.speed),' km/h');
+  unit('sLine',ls??'—',ls!=null?' km/h':'');
+  const a=accel();unit('sAcc',a==null?'—':(a>=0?'+':'−')+Math.abs(a).toFixed(2).replace('.',','),a==null?'':' m/s²');
+  $('sAcc').className='v mono'+(a!=null&&a<-0.25?' late':'');
   const dt=delayText(js?.delay);$('sDelay').textContent=dt.t;$('sDelay').className='v '+dt.c;
   $('sHead').textContent=compass(S.heading??mv?.dir);
-  updateDial(S.gpsSpeed,mv?.speed,vm?.v);
+  updateDial(S.gpsSpeed,mv?.speed,spec,ls);
   // volgende stop
   const n=js?.next;
   $('nName').textContent=n?n.name:(js?'Eindpunt bereikt':'—');
@@ -526,9 +642,33 @@ function render(){
   const hs=hints(js,rels);const hb=$('hints');hb.textContent='';
   if(!hs.length)hb.append(el('div',{class:'empty',text:S.locked?'Niets bijzonders: geen trein vlak voor je, geen verstoring op je route.':'Eerst je trein vinden.'}));
   for(const h of hs)hb.append(el('div',{class:'hint '+h.lvl},el('div',{text:h.t})));
-  renderMaterial(js,vm);renderNearby(rels);renderStops(js);renderCands();drawGraph();updateMap(js,rels);
+  renderMaterial(js,spec);renderLine();renderRide();renderNearby(rels);renderStops(js);renderCands();drawGraph();updateMap(js,rels);
 }
-function renderMaterial(js,vm){
+function kvList(box,rows){box.textContent='';for(const [k,v] of rows)if(v!=null&&v!=='')box.append(el('dt',{text:k}),el('dd',{text:String(v)}));}
+function renderLine(){
+  const box=$('lineBox');box.textContent='';
+  $('lineSrc').textContent=S.demo?'demo':'OpenStreetMap';
+  const L=S.line;
+  if(!L){box.append(el('div',{class:'empty',text:S.lineErr||(S.pos?'Spoordata laden…':'Nog geen positie.')}));return;}
+  if(L.far){box.append(el('div',{class:'empty',text:`Geen spoor binnen ${Math.round(L.d)} m in de kaartdata. Mogelijk een GPS-afwijking.`}));return;}
+  const t=L.w.tags||{};const f=parseSpeed(t['maxspeed:forward']),b=parseSpeed(t['maxspeed:backward']);
+  const kv=el('dl',{class:'kv'});
+  kvList(kv,[['Baanvak',t.name||t.description||null],['Max. snelheid',(f||b)?`${lineSpeedOf(L)??'—'} km/h jouw kant (heen ${f??'—'} / terug ${b??'—'})`:t.maxspeed?parseSpeed(t.maxspeed)+' km/h':'niet in kaartdata'],
+    ['Parallelle sporen',L.parallel?L.parallel.join(' / ')+' km/h (spoor gekozen op jouw snelheid)':null],
+    ['Tractie',voltText(t)],['Beveiliging',safetyText(t)],['Sporen',t.tracks],['Spoornummer',t['railway:track_ref']],
+    ['Gebruik',{main:'hoofdspoorweg',branch:'zijlijn',industrial:'industrie'}[t.usage]||t.usage],['Spoorklasse',t['railway:track_class']],
+    ['Lijnnummer',t.ref],['ProRail-spoortak',t['ref:ProRailSpoortak']],['Beheerder',t.operator],['Afstand tot spoorlijn',`${Math.round(L.d)} m`]]);
+  box.append(kv);
+  if(t['maxspeed:note'])box.append(el('p',{class:'note',text:'Notitie bij snelheid (OSM, Engels): '+t['maxspeed:note']}));
+  if(S.lineErr)box.append(el('p',{class:'note',text:S.lineErr}));
+}
+function renderRide(){
+  const r=S.ride;const mins=r.t0?(Date.now()-r.t0)/60000:0;
+  const f=x=>x.toFixed(2).replace('.',',');
+  kvList($('ride'),[['Topsnelheid',r.top?Math.round(r.top)+' km/h':null],['Gemiddeld',mins>1?Math.round(r.dist/1000/(mins/60))+' km/h':null],
+    ['Afgelegd',r.dist?fmtKm(r.dist):null],['Hardst optrekken',r.maxAcc>0.05?'+'+f(r.maxAcc)+' m/s²':null],['Hardst remmen',r.maxDec<-0.05?'−'+f(-r.maxDec)+' m/s²':null]]);
+}
+function renderMaterial(js,spec){
   const box=$('material');box.textContent='';
   let parts=S.trainInfo?.parts;
   const st=js?.stock;
@@ -546,9 +686,11 @@ function renderMaterial(js,vm){
   box.append(set);
   const kv=el('dl',{class:'kv'});
   const add=(k,v)=>{if(v!=null&&v!=='')kv.append(el('dt',{text:k}),el('dd',{text:String(v)}));};
-  add('Serie',vm?.n||st?.trainType||S.trainInfo?.type);
+  add('Serie',spec?.full||st?.trainType||S.trainInfo?.type);
   add('Treinstellen',parts.map(p=>p.nr).filter(Boolean).join(' + '));
-  add('Ontwerpsnelheid',vm?vm.v+' km/h':null);
+  add('Bouwer',spec?.builder);add('In dienst sinds',spec?.since);add('Opbouw',spec?.deck);add('Tractie',spec?.volt);
+  add('Ontwerpsnelheid',spec?.design?spec.design+' km/h':null);
+  add('Max. in dienst',spec?.service?spec.service+' km/h':null);
   add('Lengte',S.trainInfo?.length?S.trainInfo.length+' m':null);
   const s1=parts.reduce((a,p)=>a+(p.seats1||0),0),s2=parts.reduce((a,p)=>a+(p.seats2||0),0);
   add('Zitplaatsen',s1+s2?`${s1} eerste · ${s2} tweede klas`:st?.numberOfSeats);
@@ -601,6 +743,7 @@ function drawGraph(){
   for(let m=15;m>=0;m-=5){g.fillText(m?`-${m}m`:'nu',X(now-m*60000)-(m?12:16),h-4);}
   const line=(k,col)=>{g.strokeStyle=col;g.lineWidth=2;g.beginPath();let on=false;for(const p of S.speedLog){if(p[k]==null){on=false;continue;}const x=X(p.t),y=Y(p[k]);on?g.lineTo(x,y):g.moveTo(x,y);on=true;}g.stroke();
     const last=[...S.speedLog].reverse().find(p=>p[k]!=null);if(last){g.fillStyle=col;g.beginPath();g.arc(X(last.t),Y(last[k]),3.5,0,7);g.fill();}};
+  g.setLineDash([5,4]);line('line',css('--bad'));g.setLineDash([]);
   line('api',css('--warn'));line('gps',css('--accent'));
 }
 
@@ -623,6 +766,7 @@ function updateMap(js,rels){
   const col=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
   if(js){const pts=js.stops.filter(s=>isFinite(s.lat)).map(s=>[s.lat,s.lng]);if(pts.length>1)L.polyline(pts,{color:col('--accent'),weight:2,opacity:.45,dashArray:'4 6'}).addTo(lay);
     for(const s of js.stops)if(isFinite(s.lat)&&s.status!=='PASSING')L.circleMarker([s.lat,s.lng],{radius:4,color:col('--muted'),weight:1,fillOpacity:.6}).bindTooltip(s.name).addTo(lay);}
+  if(S.line&&!S.line.far&&S.line.w.geometry)L.polyline(S.line.w.geometry.map(p=>[p.lat,p.lon]),{color:col('--accent'),weight:5,opacity:.6}).bindTooltip(`Huidig baanvak · ${currentLineSpeed()??'?'} km/h`).addTo(lay);
   const C={ahead:col('--warn'),behind:col('--info'),oncoming:col('--muted'),other:col('--dim')};
   for(const r of rels)L.circleMarker([r.v.lat,r.v.lng],{radius:6,color:C[r.rel],weight:2,fillOpacity:.35}).bindTooltip(`${r.v.type} ${r.v.nr} · ${kmh(r.v.speed)} km/h · ${REL[r.rel]}`).addTo(lay);
   const mv=myVeh();if(mv)L.circleMarker([mv.lat,mv.lng],{radius:8,color:col('--accent'),weight:3,fillOpacity:.5}).bindTooltip(`Jouw trein (NS-positie)`).addTo(lay);
@@ -637,8 +781,9 @@ const DS=[];{let acc=0;DEMO_LINE.forEach((p,i)=>{if(i)acc+=dist({lat:DEMO_LINE[i
 const DLEN=DS[DS.length-1];
 function demoAt(s){s=Math.max(0,Math.min(DLEN,s));let i=1;while(i<DS.length-1&&DS[i]<s)i++;const a={lat:DEMO_LINE[i-1][1],lng:DEMO_LINE[i-1][2]},b={lat:DEMO_LINE[i][1],lng:DEMO_LINE[i][2]};return {...lerp(a,b,(s-DS[i-1])/(DS[i]-DS[i-1]||1)),dir:bearing(a,b)};}
 let D=null,demoTimer=null;
+const demoLineSpeed=s=>s<DS[1]+600?80:s>DS[6]-1500?100:s>DS[5]?130:140; // gesimuleerd, niet de echte waarden
 function startDemo(){
-  S.demo=true;S.manual=true;S.confidence='demo';S.locked='3047';S.speedLog=[];S.scores.clear();S.ranked=[];
+  S.demo=true;S.manual=true;S.confidence='demo';S.locked='3047';S.speedLog=[];S.scores.clear();S.ranked=[];S.ride=newRide();S.pos=null;
   const t0=Date.now();
   D={t0,last:t0,ic:{s:3500,v:128},spr:{s:9000,v:100,dwell:0},opp:{s:DLEN-4000,v:140},stopsSpr:[DS[2],DS[3],DS[4],DS[5]].map(x=>x)};
   D.plan=DEMO_LINE.map((p,i)=>t0-150000+DS[i]/(130/3.6)*1000+(i>=7?120000:0));
@@ -656,13 +801,17 @@ function demoTick(){
   if(sp.s>DLEN-1500)sp.s=9000;
   // intercity: wil 140, moet afstand houden tot de sprinter
   const ic=D.ic;let gap=sp.s-ic.s;if(gap<0)gap=1e9;
-  const tgt=gap>4500?140:gap>2500?80:gap>1200?40:0;
+  const lim=demoLineSpeed(ic.s);
+  const tgt=Math.min(lim,gap>4500?140:gap>2500?80:gap>1200?40:0);
   ic.v+=Math.max(-0.7*3.6*dt,Math.min(0.45*3.6*dt,tgt-ic.v));ic.s+=ic.v/3.6*dt;
   if(ic.s>DLEN-2600){ic.s=3500;sp.s=9000;}
   D.opp.s-=D.opp.v/3.6*dt;if(D.opp.s<2000)D.opp.s=DLEN-2000;
   const me=demoAt(ic.s);
   const jitter=()=>(Math.random()-.5)*0.00012;
-  S.pos={lat:me.lat+jitter(),lng:me.lng+jitter(),acc:8+Math.random()*6,t:now};S.gpsSpeed=Math.max(0,ic.v+(Math.random()-.5)*2);S.heading=me.dir;
+  const np={lat:me.lat+jitter(),lng:me.lng+jitter(),acc:8+Math.random()*6,t:now};
+  S.gpsSpeed=Math.max(0,ic.v+(Math.random()-.5)*2);updateRide(S.pos,np,S.gpsSpeed);S.pos=np;S.heading=me.dir;
+  const lsd=demoLineSpeed(ic.s);
+  S.line={d:6,brg:me.dir,far:false,w:{tags:{name:'Rhijnspoorweg (Amsterdam – Utrecht)',maxspeed:String(lsd),electrified:'contact_line',voltage:'1500',frequency:'0','railway:atb-eg':'yes',tracks:'4',usage:'main',operator:'ProRail'}}};
   if(!D.vehAt||now-D.vehAt>4000){
     D.vehAt=now;const lag=s=>Math.max(0,s-0);const o=demoAt(D.opp.s),spp=demoAt(lag(sp.s)),icp=demoAt(ic.s-60);
     S.vehicles=[{nr:'3047',rit:'3047',...icp,speed:Math.round(ic.v),type:'IC'},{nr:'7449',rit:'7449',...spp,speed:Math.round(sp.v),type:'SPR'},{nr:'3052',rit:'3052',...o,dir:(o.dir+180)%360,speed:140,type:'IC'},
@@ -679,7 +828,7 @@ function demoTick(){
       product:{categoryCode:'IC',shortCategoryName:'IC',operatorName:'NS'},stock:{trainType:'VIRM',numberOfSeats:976,numberOfParts:2,trainParts:[]}};})};
   void behind;logSpeed();render();
 }
-function stopDemo(){S.demo=false;if(demoTimer)clearInterval(demoTimer);demoTimer=null;S.locked=null;S.manual=false;S.confidence=null;S.journey=null;S.trainInfo=null;S.vehicles=[];S.pos=null;S.gpsSpeed=null;S.heading=null;S.speedLog=[];fitted=false;}
+function stopDemo(){S.demo=false;if(demoTimer)clearInterval(demoTimer);demoTimer=null;S.locked=null;S.manual=false;S.confidence=null;S.journey=null;S.trainInfo=null;S.vehicles=[];S.pos=null;S.gpsSpeed=null;S.heading=null;S.speedLog=[];S.line=null;S.ride=newRide();fitted=false;}
 
 /* ---------- start ---------- */
 let timers=[];
@@ -704,7 +853,7 @@ window.addEventListener('resize',drawGraph);
 // we bewaren hem lokaal en halen hem direct uit de adresbalk en geschiedenis.
 {const m=location.hash.match(/^#key=([A-Za-z0-9]{16,64})$/);
  if(m){S.key=m[1];store.set('ns_key',m[1]);try{history.replaceState(null,'',location.pathname+location.search);}catch(e){}}}
-buildDial();initMap();
+buildDial(160);initMap();
 if(S.key)goLive();else{startDemo();$('setup').open=true;}
 </script>
 </body>
