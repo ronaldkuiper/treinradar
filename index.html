@@ -273,8 +273,11 @@ const S={key:store.get('ns_key')||'',demo:false,pos:null,track:[],heading:null,g
   journey:null,trainInfo:null,disruptions:[],speedLog:[],apiErr:null,apiOk:false};
 
 async function api(path){
-  const r=await fetch(BASE+path,{headers:{'Ocp-Apim-Subscription-Key':S.key}});
-  if(!r.ok){const name=path.split('/')[1];throw new Error(r.status===401||r.status===403?`Geen toegang tot ${name} (controleer sleutel en abonnement)`:`HTTP ${r.status} bij ${name}`);}
+  const name=path.split('/')[1];let r;
+  // NS stuurt bij 401 geen CORS-headers mee; de browser meldt dat als netwerkfout.
+  try{r=await fetch(BASE+path,{headers:{'Ocp-Apim-Subscription-Key':S.key}});}
+  catch(e){throw new Error(navigator.onLine===false?'Geen internet':`Sleutel geweigerd voor ${name}, of geen verbinding`);}
+  if(!r.ok){throw new Error(r.status===401||r.status===403?`Geen toegang tot ${name} (controleer sleutel en abonnement)`:`HTTP ${r.status} bij ${name}`);}
   S.apiOk=true;S.apiErr=null;return r.json();
 }
 
@@ -697,6 +700,10 @@ let wake=null;document.addEventListener('click',async()=>{if(wake||!('wakeLock' 
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!S.demo&&S.key)pollVehicles();});
 window.addEventListener('resize',drawGraph);
 
+// Sleutel via link: .../treinradar/#key=JOUWSLEUTEL. Het deel na # gaat nooit naar de server;
+// we bewaren hem lokaal en halen hem direct uit de adresbalk en geschiedenis.
+{const m=location.hash.match(/^#key=([A-Za-z0-9]{16,64})$/);
+ if(m){S.key=m[1];store.set('ns_key',m[1]);try{history.replaceState(null,'',location.pathname+location.search);}catch(e){}}}
 buildDial();initMap();
 if(S.key)goLive();else{startDemo();$('setup').open=true;}
 </script>
